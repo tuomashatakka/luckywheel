@@ -1,7 +1,8 @@
 'use client'
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
-import { motion, useAnimation, AnimatePresence } from 'motion/react'
+import { motion, useAnimation, AnimatePresence, useAnimationFrame } from 'motion/react'
+import { Settings, X } from 'lucide-react'
 import confetti from 'canvas-confetti'
 
 const SEGMENTS = 7
@@ -93,13 +94,18 @@ export default function SpinningWheel() {
   const [result, setResult] = useState<string | null>(null)
   const [winningColor, setWinningColor] = useState('#FF6B6B')
   const [showWin, setShowWin] = useState(false)
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const controls = useAnimation()
   const wheelRef = useRef<HTMLDivElement>(null)
   const rotationRef = useRef(0)
-  const targetRotationRef = useRef(0)
-  const isAnimatingRef = useRef(false)
+  const velocityRef = useRef(0)
+  const isDraggingRef = useRef(false)
   const startAngleRef = useRef(0)
   const startRotationRef = useRef(0)
+  const lastTimeRef = useRef(0)
+
+  const friction = 0.988 // Deceleration factor
+  const stopThreshold = 0.5 // Speed at which the wheel stops
 
   // Generate dynamic labels and colors based on segment count
   const currentLabels = Array.from({ length: segments }).map((_, i) => {
@@ -108,15 +114,6 @@ export default function SpinningWheel() {
   const currentColors = Array.from({ length: segments }).map((_, i) => {
     return customColors[i] || COLORS[i % COLORS.length]
   })
-
-  const updateLabel = (index: number, value: string) => {
-    const newLabels = [...customLabels]
-    while (newLabels.length <= index) {
-      newLabels.push(LABELS[newLabels.length % LABELS.length])
-    }
-    newLabels[index] = value
-    setCustomLabels(newLabels)
-  }
 
   const updateColor = (index: number, value: string) => {
     const newColors = [...customColors]
@@ -166,51 +163,78 @@ export default function SpinningWheel() {
     }, 250)
   }, [])
 
-  const startAnimation = useCallback(async () => {
-    if (isAnimatingRef.current) return
-    isAnimatingRef.current = true
-    setIsSpinning(true)
-    setResult(null)
-
-    while (rotationRef.current < targetRotationRef.current) {
-      const remaining = targetRotationRef.current - rotationRef.current
-      const duration = Math.max(2, Math.min(4, remaining / 360))
-      
-      await controls.start({
-        rotate: targetRotationRef.current,
-        transition: {
-          duration,
-          ease: [0.15, 0, 0.15, 1]
-        }
-      })
-      rotationRef.current = targetRotationRef.current
-    }
-
-    isAnimatingRef.current = false
-    setIsSpinning(false)
-    
+  const calculateResult = useCallback(() => {
     const finalRotation = rotationRef.current % 360
+    const normalizedRotation = finalRotation < 0 ? finalRotation + 360 : finalRotation
     const segmentAngle = 360 / segments
-    const winningIndex = Math.floor((360 - finalRotation) / segmentAngle) % segments
+    
+    // Pointer is at the top (-90 degrees). 
+    // Segment 0 starts at 0 degrees (right).
+    // The segment at the top is the one that was at (270 - rotation) mod 360.
+    const winningIndex = (Math.floor((270 - normalizedRotation) / segmentAngle) % segments + segments) % segments
+    
     const winLabel = currentLabels[winningIndex]
     const winColor = currentColors[winningIndex]
     setResult(winLabel)
     setWinningColor(winColor)
 
-    if (winLabel === 'Big Win!' || winLabel === 'Golden Ticket' || winLabel === 'Super Star' || segments < 4) {
+    // Trigger win effects for "good" results or small wheels
+    const isBigWin = winLabel.toLowerCase().includes('win') || 
+                     winLabel.toLowerCase().includes('star') || 
+                     winLabel.toLowerCase().includes('ticket') ||
+                     segments < 4;
+
+    if (isBigWin) {
       setShowWin(true)
       triggerWinEffects(winColor)
       setTimeout(() => setShowWin(false), 6000)
     }
-  }, [controls, triggerWinEffects, segments, currentLabels, currentColors])
+  }, [segments, currentLabels, currentColors, triggerWinEffects])
+
+  useAnimationFrame((time, delta) => {
+    if (isDraggingRef.current) return
+
+    if (Math.abs(velocityRef.current) > 0) {
+      // Apply momentum
+      const step = velocityRef.current * (delta / 1000)
+      rotationRef.current += step
+      controls.set({ rotate: rotationRef.current })
+
+      // Apply friction (normalized to delta)
+      const frictionStep = Math.pow(friction, delta / 16)
+      velocityRef.current *= frictionStep
+
+      // Stop condition
+      if (Math.abs(velocityRef.current) < stopThreshold) {
+        velocityRef.current = 0
+        if (isSpinning) {
+          setIsSpinning(false)
+          calculateResult()
+        }
+      }
+    }
+  })
+
+  const updateLabel = (index: number, value: string) => {
+    const newLabels = [...customLabels]
+    while (newLabels.length <= index) {
+      newLabels.push(LABELS[newLabels.length % LABELS.length])
+    }
+    newLabels[index] = value
+    setCustomLabels(newLabels)
+  }
 
   const addMomentum = (velocity = 0) => {
-    const baseRotation = (360 * 3)
-    const randomOffset = Math.floor(Math.random() * 360)
-    const velocityBonus = Math.abs(velocity) * 0.1
+    setIsSpinning(true)
+    setResult(null)
     
-    targetRotationRef.current = Math.max(targetRotationRef.current, rotationRef.current) + baseRotation + randomOffset + velocityBonus
-    startAnimation()
+    // Add a base "kick" plus any flick velocity
+    const kickBase = 1800 + Math.random() * 1200
+    const flickBonus = Math.abs(velocity) * 0.5
+    
+    // Ensure we always spin in the direction of the flick, or clockwise for button
+    const direction = velocity === 0 ? 1 : Math.sign(velocity)
+    velocityRef.current += (kickBase + flickBonus) * direction
   }
 
   const getAngle = (x: number, y: number) => {
@@ -222,13 +246,14 @@ export default function SpinningWheel() {
   }
 
   const handlePanStart = (event: any, info: any) => {
-    if (isSpinning) return
+    isDraggingRef.current = true
+    setIsSpinning(false)
+    velocityRef.current = 0
     startAngleRef.current = getAngle(info.point.x, info.point.y)
     startRotationRef.current = rotationRef.current
   }
 
   const handlePan = (event: any, info: any) => {
-    if (isSpinning) return
     const currentAngle = getAngle(info.point.x, info.point.y)
     const delta = currentAngle - startAngleRef.current
     const newRotation = startRotationRef.current + delta
@@ -237,66 +262,113 @@ export default function SpinningWheel() {
   }
 
   const handlePanEnd = (event: any, info: any) => {
-    if (isSpinning) return
-    const velocity = info.velocity.x + info.velocity.y
-    if (Math.abs(velocity) > 200) {
-      addMomentum(velocity)
+    isDraggingRef.current = false
+    
+    // Calculate angular velocity from linear velocity
+    // v = omega * r -> omega = v / r
+    // We'll use a simplified conversion factor for "feel"
+    const linearVelocity = info.velocity.x + info.velocity.y
+    const angularVelocity = linearVelocity * 0.8
+    
+    if (Math.abs(angularVelocity) > 150) {
+      setIsSpinning(true)
+      setResult(null)
+      velocityRef.current = angularVelocity
     } else {
-      // Snap to current rotation if not enough velocity
-      targetRotationRef.current = rotationRef.current
+      // Snap to result if we stopped dragging slowly
+      calculateResult()
     }
   }
 
   return (
-    <div className="flex flex-col items-center justify-center gap-12 p-8 relative">
-      {/* Segment Control */}
-      <div className="w-full max-w-xs space-y-4 bg-white/80 backdrop-blur-sm p-6 rounded-3xl border-2 border-rose-100 shadow-sm">
-        <div className="flex justify-between items-center">
-          <label className="text-rose-500 font-black text-sm uppercase tracking-widest">Segments</label>
-          <span className="bg-rose-500 text-white px-3 py-1 rounded-full text-xs font-bold">{segments}</span>
-        </div>
-        <input 
-          type="range" 
-          min="2" 
-          max="12" 
-          value={segments} 
-          onChange={(e) => {
-            setSegments(parseInt(e.target.value))
-            setResult(null)
-            rotationRef.current = 0
-            targetRotationRef.current = 0
-            controls.set({ rotate: 0 })
-          }}
-          className="w-full h-2 bg-rose-100 rounded-lg appearance-none cursor-pointer accent-rose-500"
-        />
-        <p className="text-[10px] text-rose-300 font-bold text-center italic">Adjusting segments resets the wheel! (◕‿◕✿)</p>
-      </div>
+    <div className="flex flex-col items-center justify-center gap-12 p-8 relative w-full overflow-hidden">
+      {/* Floating Settings Button */}
+      <button
+        onClick={() => setIsSettingsOpen(true)}
+        className="fixed bottom-6 right-6 z-40 p-4 rounded-full bg-rose-500 text-white shadow-lg hover:bg-rose-600 hover:scale-110 active:scale-90 transition-all duration-300 group"
+      >
+        <Settings className="w-6 h-6 group-hover:rotate-90 transition-transform duration-500" />
+      </button>
 
-      {/* Custom Labels Editor */}
-      <div className="w-full max-w-md space-y-4 bg-white/80 backdrop-blur-sm p-6 rounded-3xl border-2 border-rose-100 shadow-sm">
-        <label className="text-rose-500 font-black text-sm uppercase tracking-widest block mb-2">Customize Labels & Colors</label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-h-64 overflow-y-auto pr-2 custom-scrollbar">
-          {Array.from({ length: segments }).map((_, i) => (
-            <div key={i} className="flex flex-col gap-2 p-3 rounded-2xl bg-white border border-rose-50 shadow-sm">
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={currentColors[i]}
-                  onChange={(e) => updateColor(i, e.target.value)}
-                  className="w-8 h-8 rounded-lg border-none cursor-pointer bg-transparent"
-                />
-                <input
-                  type="text"
-                  value={customLabels[i] || ''}
-                  placeholder={LABELS[i % LABELS.length]}
-                  onChange={(e) => updateLabel(i, e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-400 text-rose-600 font-medium placeholder:text-rose-200"
-                />
+      {/* Settings Popover */}
+      <AnimatePresence>
+        {isSettingsOpen && (
+          <>
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsSettingsOpen(false)}
+              className="fixed inset-0 bg-rose-950/20 backdrop-blur-sm z-[45]"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: 20, x: 20 }}
+              animate={{ opacity: 1, scale: 1, y: 0, x: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 20, x: 20 }}
+              className="fixed bottom-24 right-6 z-[50] w-[calc(100vw-3rem)] sm:w-96 bg-white/95 backdrop-blur-md p-6 rounded-[2.5rem] border-4 border-rose-100 shadow-2xl space-y-6"
+            >
+              <div className="flex justify-between items-center border-b border-rose-50 pb-4">
+                <h3 className="text-rose-500 font-black text-lg uppercase tracking-widest">Wheel Settings</h3>
+                <button 
+                  onClick={() => setIsSettingsOpen(false)}
+                  className="p-2 hover:bg-rose-50 rounded-full text-rose-300 transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-            </div>
-          ))}
-        </div>
-      </div>
+
+              <div className="space-y-6 max-h-[60vh] overflow-y-auto pr-2 custom-scrollbar">
+                {/* Segment Control */}
+                <div className="space-y-4">
+                  <div className="flex justify-between items-center">
+                    <label className="text-rose-400 font-bold text-xs uppercase tracking-widest">Segments</label>
+                    <span className="bg-rose-500 text-white px-3 py-1 rounded-full text-xs font-bold">{segments}</span>
+                  </div>
+                  <input 
+                    type="range" 
+                    min="2" 
+                    max="12" 
+                    value={segments} 
+                    onChange={(e) => {
+                      setSegments(parseInt(e.target.value))
+                      setResult(null)
+                      rotationRef.current = 0
+                      velocityRef.current = 0
+                      controls.set({ rotate: 0 })
+                    }}
+                    className="w-full h-2 bg-rose-100 rounded-lg appearance-none cursor-pointer accent-rose-500"
+                  />
+                  <p className="text-[10px] text-rose-300 font-bold text-center italic">Resets the wheel! (◕‿◕✿)</p>
+                </div>
+
+                {/* Custom Labels Editor */}
+                <div className="space-y-4">
+                  <label className="text-rose-400 font-bold text-xs uppercase tracking-widest block">Labels & Colors</label>
+                  <div className="grid grid-cols-1 gap-3">
+                    {Array.from({ length: segments }).map((_, i) => (
+                      <div key={i} className="flex items-center gap-3 p-2 rounded-2xl bg-rose-50/50 border border-rose-100">
+                        <input
+                          type="color"
+                          value={currentColors[i]}
+                          onChange={(e) => updateColor(i, e.target.value)}
+                          className="w-8 h-8 rounded-lg border-none cursor-pointer bg-transparent shrink-0"
+                        />
+                        <input
+                          type="text"
+                          value={customLabels[i] || ''}
+                          placeholder={LABELS[i % LABELS.length]}
+                          onChange={(e) => updateLabel(i, e.target.value)}
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-white focus:outline-none focus:ring-2 focus:ring-rose-400 text-rose-600 font-medium placeholder:text-rose-200 bg-white/80"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
 
       {/* Big Win Overlay */}
       <AnimatePresence>
@@ -305,45 +377,67 @@ export default function SpinningWheel() {
             initial={{ opacity: 0, scale: 0.5, rotate: -10 }}
             animate={{ 
               opacity: 1, 
-              scale: [1, 1.2, 1], 
-              rotate: [0, 5, -5, 0],
+              scale: [1, 1.1, 1], 
+              rotate: [0, 2, -2, 0],
             }}
             transition={{
               duration: 0.5,
-              scale: { repeat: Infinity, duration: 1, ease: "easeInOut" },
-              rotate: { repeat: Infinity, duration: 0.5, ease: "easeInOut" }
+              scale: { repeat: Infinity, duration: 0.8, ease: "easeInOut" },
+              rotate: { repeat: Infinity, duration: 0.4, ease: "easeInOut" }
             }}
-            exit={{ opacity: 0, scale: 2, rotate: 20 }}
+            exit={{ opacity: 0, scale: 2, rotate: 20, filter: 'blur(10px)' }}
             className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none p-4"
           >
-            <div 
-              style={{ backgroundColor: winningColor + 'E6', borderColor: 'white' }}
-              className="backdrop-blur-md p-6 sm:p-12 rounded-[2.5rem] sm:rounded-[4rem] border-4 sm:border-8 shadow-[0_0_100px_rgba(255,255,255,0.8)] flex flex-col items-center gap-2 sm:gap-4 text-center"
+            <motion.div 
+              initial={{ y: 100, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              style={{ backgroundColor: winningColor + 'F2', borderColor: 'white' }}
+              className="backdrop-blur-xl p-8 sm:p-16 rounded-[3rem] sm:rounded-[5rem] border-8 sm:border-[12px] shadow-[0_0_120px_rgba(255,255,255,0.9)] flex flex-col items-center gap-4 sm:gap-8 text-center relative overflow-hidden"
             >
-               <h2 className="text-5xl sm:text-8xl font-black text-white tracking-tighter drop-shadow-[0_4px_0_rgba(0,0,0,0.2)]">BIG WIN!</h2>
-               <p className="text-xl sm:text-4xl font-bold text-white/90 drop-shadow-md uppercase tracking-widest">JACKPOT ✧･ﾟ</p>
-               <div className="flex gap-2 sm:gap-4">
+               {/* Animated background shine */}
+               <motion.div 
+                 animate={{ x: ['-100%', '200%'] }}
+                 transition={{ repeat: Infinity, duration: 2, ease: "linear" }}
+                 className="absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent skew-x-12 pointer-none"
+               />
+
+               <h2 className="text-6xl sm:text-9xl font-black text-white tracking-tighter drop-shadow-[0_8px_0_rgba(0,0,0,0.3)] italic">
+                 BIG WIN!
+               </h2>
+               <p className="text-2xl sm:text-5xl font-black text-white drop-shadow-lg uppercase tracking-[0.2em] animate-pulse">
+                 JACKPOT ✧･ﾟ
+               </p>
+               
+               <div className="flex gap-4 sm:gap-8">
                  {Array.from({ length: 5 }).map((_, i) => (
                    <motion.span 
                     key={i}
                     animate={{ 
-                      y: [0, -20, 0],
-                      scale: [1, 1.5, 1],
+                      y: [0, -40, 0],
+                      scale: [1, 1.8, 1],
                       rotate: [0, 360]
                     }}
                     transition={{ 
                       repeat: Infinity, 
-                      duration: 0.8, 
+                      duration: 0.6, 
                       delay: i * 0.1,
-                      rotate: { duration: 2, repeat: Infinity, ease: "linear" }
+                      rotate: { duration: 1.5, repeat: Infinity, ease: "linear" }
                     }}
-                    className="text-3xl sm:text-6xl"
+                    className="text-4xl sm:text-7xl drop-shadow-2xl"
                    >
                      💰
                    </motion.span>
                  ))}
                </div>
-            </div>
+
+               <motion.div
+                 animate={{ scale: [1, 1.2, 1] }}
+                 transition={{ repeat: Infinity, duration: 1 }}
+                 className="mt-4 text-white font-black text-xl sm:text-3xl tracking-widest"
+               >
+                 {result} ＼(≧▽≦)／
+               </motion.div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

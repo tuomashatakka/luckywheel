@@ -2,7 +2,7 @@ import SpinningWheel from '@/components/spinning-wheel'
 
 export default function Home() {
   return (
-    <main className="min-h-screen bg-[#FFF5F5] flex flex-col items-center justify-center p-4">
+    <main className="min-h-screen bg-[#FFF5F5] flex flex-col items-center justify-center p-4 overflow-hidden relative">
       <div className="max-w-2xl w-full text-center space-y-8">
         <header className="space-y-2">
           <h1 className="text-5xl md:text-7xl font-black text-rose-500 tracking-tighter drop-shadow-md">
